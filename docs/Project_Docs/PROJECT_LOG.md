@@ -25,7 +25,10 @@ PR #34 is live. Checked read-only first, then fixed the Auth settings that stopp
 - Auth SMTP was rejected by the provider (`535 Authentication failed`), which broke every Auth email, recovery included. Auth now sends through Resend SMTP from a verified platform domain. The owner entered the key.
 
 ### Verified on production
-- A tenant admin invited a new address as hr_admin. The link opened `/update-password`, the password was set, and in the same Auth request the row went from `pending` to `active`. `audit_log` holds `user.invited` (actor: the admin), the trigger's UPDATE, and `user.activated` (actor: the invitee), all with the row's tenant.
+- A tenant admin invited a new address as hr_admin. When the invitee opened the emailed link, Auth verified it and in the same request the row went from `pending` to `active`. `audit_log` holds `user.invited` (actor: the admin), the trigger's UPDATE, and `user.activated` (actor: the invitee), all with the row's tenant.
+
+### Found during the test
+- Auth then redirected to `/update-password`, which returned Vercel's 404: the deployed app answers 404 for every path except `/`, because the only SPA rewrite was Netlify's `public/_redirects`, which Vercel ignores. The invitee is active but never set a password. Fixed by adding `vercel.json` (#36). Until that deploys, invite and recovery links cannot reach the password page.
 
 ### Open
 - Every Auth email now carries one platform sender name and the invite template's agency branding, whatever the recipient's agency. Per-tenant branding is a separate task.
