@@ -1,18 +1,14 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { render } from 'npm:@react-email/render@0.0.7'
-import * as React from 'npm:react@18.3.1'
-import { OfferEmail } from '../_shared/emails/OfferEmail.tsx'
 import { tenantGuard } from '../_shared/tenant-guard.ts'
 import { errorResponse, handleError } from '../_shared/error-response.ts'
 import { handleCors, withCors } from '../_shared/cors.ts'
+import { loadTenantBranding } from '../_shared/email/branding.ts'
+import { sendBranded, senderFromEnv } from '../_shared/email/send.ts'
+import { renderOfferNotice } from '../_shared/email/auth-templates.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
-const PGCRYPTO_KEY = Deno.env.get('PGCRYPTO_ENCRYPTION_KEY') ?? ''
-const OFFER_SENDER_EMAIL = Deno.env.get('OFFER_SENDER_EMAIL') ?? 'no-reply@example.com'
 const DEFAULT_OFFER_COMPANY_NAME = 'Your Organization'
-const DEFAULT_OFFER_SIGNATORY_NAME = 'Hiring Team'
-const DEFAULT_OFFER_SIGNATORY_TITLE = 'Hiring Representative'
 
 type SendOfferBody = {
   jotformSubmissionId?: string
@@ -22,18 +18,6 @@ type SendOfferBody = {
   email?: string
   firstName?: string
   lastName?: string
-}
-
-async function decryptBrevoKey(
-  admin: ReturnType<typeof createClient>,
-  encrypted: string,
-): Promise<string> {
-  const { data, error } = await admin.rpc('pgp_sym_decrypt_text', {
-    ciphertext: encrypted,
-    passphrase: PGCRYPTO_KEY,
-  })
-  if (error) throw new Error(`Brevo key decrypt failed: ${error.message}`)
-  return data as string
 }
 
 function clean(value: string | null | undefined, fallback: string): string {
@@ -142,59 +126,35 @@ Deno.serve(async (req: Request) => {
 
     const { data: tenantSettings } = await admin
       .from('tenant_settings')
-      .select('brevo_api_key_encrypted, logo_light, offer_company_name, offer_signatory_name, offer_signatory_title')
+      .select('offer_company_name')
       .eq('tenant_id', ctx.tenantId)
       .single()
 
-    let brevoApiKey: string | null = null
-    const logoUrl = tenantSettings?.logo_light
+    const branding = await loadTenantBranding(admin, ctx.tenantId, Deno.env.get('EMAIL_FALLBACK_NAME'))
+    const companyName = clean(tenantSettings?.offer_company_name, clean(branding.name, DEFAULT_OFFER_COMPANY_NAME))
+    const notice = renderOfferNotice({
+      branding,
+      companyName,
+      position,
+      candidateName: firstName ?? undefined,
+      link: `${Deno.env.get('PUBLIC_APP_URL') ?? 'https://example.com'}/offer/${offer.secure_token}`,
+    })
 
-    if (tenantSettings?.brevo_api_key_encrypted) {
-      brevoApiKey = await decryptBrevoKey(admin, tenantSettings.brevo_api_key_encrypted)
-    }
-
-    const companyName = clean(tenantSettings?.offer_company_name, DEFAULT_OFFER_COMPANY_NAME)
-    const signatoryName = clean(tenantSettings?.offer_signatory_name, DEFAULT_OFFER_SIGNATORY_NAME)
-    const signatoryTitle = clean(tenantSettings?.offer_signatory_title, DEFAULT_OFFER_SIGNATORY_TITLE)
-
-    if (brevoApiKey) {
-      const emailResponse = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: {
-          accept: 'application/json',
-          'api-key': brevoApiKey,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          sender: {
-            name: `${companyName} HR`,
-            email: OFFER_SENDER_EMAIL,
-          },
-          to: [{ email: normalizedEmail, name: `${firstName ?? ''} ${lastName ?? ''}`.trim() }],
-          subject: `Job Offer: ${position ?? 'Position'} at ${companyName}`,
-          htmlContent: await render(
-            React.createElement(OfferEmail, {
-              applicantName: `${firstName ?? ''} ${lastName ?? ''}`.trim(),
-              position,
-              startDate,
-              dailyRate: salary,
-              offerUrl: `${Deno.env.get('PUBLIC_APP_URL') ?? 'https://example.com'}/offer/${offer.secure_token}`,
-              logoUrl: logoUrl || undefined,
-              companyName,
-              signatoryName,
-              signatoryTitle,
-            }),
-          ),
-        }),
-      })
-
-      if (!emailResponse.ok) {
-        console.error('Brevo API Error:', await emailResponse.text())
-      }
-    }
+    // The offer row exists either way; the response says plainly whether the
+    // provider accepted the email (no false success). Outcome is in integration_log.
+    const sent = await sendBranded(senderFromEnv(admin), {
+      branding,
+      kind: 'offer',
+      to: normalizedEmail,
+      email: notice,
+      idempotencyKey: `offer:${offer.id}`,
+    })
+    const emailStatus = sent.ok
+      ? { sent: true, messageId: sent.messageId }
+      : { sent: false, errorCode: sent.code === 'EMAIL_NOT_CONFIGURED' ? 'EMAIL_NOT_CONFIGURED' : 'EMAIL_SEND_FAILED' }
 
     return withCors(
-      new Response(JSON.stringify({ success: true, offer }), {
+      new Response(JSON.stringify({ success: true, offer, email: emailStatus }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       }),

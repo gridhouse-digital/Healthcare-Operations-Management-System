@@ -5,6 +5,9 @@ import * as React from "npm:react@18.3.1";
 import { WelcomeEmail } from "../_shared/emails/WelcomeEmail.tsx";
 import { cronOrTenantGuard } from "../_shared/cron-or-tenant-guard.ts";
 import { TenantGuardError } from "../_shared/tenant-guard.ts";
+import { loadTenantBranding } from "../_shared/email/branding.ts";
+import { sendBranded, senderFromEnv } from "../_shared/email/send.ts";
+import { htmlToText } from "../_shared/email/text.ts";
 
 // =============================================================================
 // onboard-employee — EXTERNAL provisioning ONLY (Phase 1, Q4).
@@ -100,7 +103,7 @@ serve(async (req) => {
 
         const { data: tenantSettings, error: settingsError } = await supabaseClient
             .from('tenant_settings')
-            .select('wp_site_url, wp_username_encrypted, wp_app_password_encrypted, ld_group_mappings, brevo_api_key_encrypted, logo_light')
+            .select('wp_site_url, wp_username_encrypted, wp_app_password_encrypted, ld_group_mappings')
             .eq('tenant_id', tenantId)
             .single()
 
@@ -123,13 +126,6 @@ serve(async (req) => {
             wp_username: wpUsername,
             wp_app_password: wpAppPassword,
             learndash_group_map: JSON.stringify(tenantSettings.ld_group_mappings || {}),
-            brevo_api_key: tenantSettings.brevo_api_key_encrypted ? await (async () => {
-                const { data } = await supabaseClient.rpc("pgp_sym_decrypt_text", {
-                    ciphertext: tenantSettings.brevo_api_key_encrypted, passphrase: PGCRYPTO_KEY
-                });
-                return data;
-            })() : null,
-            logo_light: tenantSettings.logo_light,
         }
 
         if (!config.wp_username || !config.wp_app_password) {
@@ -264,47 +260,39 @@ serve(async (req) => {
             { onConflict: 'tenant_id,source,idempotency_key' },
         )
 
-        // 7. Send Welcome Email via Brevo
-        if (config.brevo_api_key) {
-            console.log(`Sending Welcome Email to ${applicant.email}...`)
-            const emailResponse = await fetch('https://api.brevo.com/v3/smtp/email', {
-                method: 'POST',
-                headers: {
-                    'accept': 'application/json',
-                    'api-key': config.brevo_api_key,
-                    'content-type': 'application/json'
-                },
-                body: JSON.stringify({
-                    sender: {
-                        name: 'Prolific Homecare HR',
-                        email: 'admin@prolifichcs.com'
-                    },
-                    to: [{ email: applicant.email, name: `${applicant.first_name} ${applicant.last_name}` }],
-                    subject: `Welcome to Prolific Homecare!`,
-                    htmlContent: await render(
-                        React.createElement(WelcomeEmail, {
-                            applicantName: `${applicant.first_name} ${applicant.last_name}`,
-                            loginUrl: `${config.wp_api_url}/wp-login.php`,
-                            username: applicant.email,
-                            logoUrl: config.logo_light || undefined
-                        })
-                    )
-                })
+        // 7. Welcome email through the shared provider, From the tenant's name.
+        // Provisioning already succeeded, so a refused send does not fail the
+        // request; it is recorded in integration_log and returned as welcome_email.
+        const branding = await loadTenantBranding(supabaseClient, tenantId, Deno.env.get('EMAIL_FALLBACK_NAME'))
+        const wpSiteBase = String(tenantSettings.wp_site_url).replace(/\/wp-json\/?$/, '').replace(/\/+$/, '')
+        const welcomeHtml = await render(
+            React.createElement(WelcomeEmail, {
+                applicantName: `${applicant.first_name} ${applicant.last_name}`,
+                loginUrl: `${wpSiteBase}/wp-login.php`,
+                username: applicant.email,
+                logoUrl: branding.logoUrl,
+                companyName: branding.name,
             })
-
-            if (!emailResponse.ok) {
-                const errorText = await emailResponse.text()
-                console.error('Brevo API Error (Welcome Email):', errorText)
-            } else {
-                console.log('Welcome Email sent successfully')
-            }
-        }
+        )
+        const welcome = await sendBranded(senderFromEnv(supabaseClient), {
+            branding,
+            kind: 'welcome',
+            to: applicant.email,
+            email: {
+                subject: `Welcome to ${branding.name}!`,
+                html: welcomeHtml,
+                text: htmlToText(welcomeHtml),
+            },
+            idempotencyKey: `welcome:${applicantId}`,
+        })
+        const welcomeEmail = welcome.ok ? 'sent' : 'failed'
 
         return new Response(
             JSON.stringify({
                 message: 'Onboarding successful',
                 wp_user_id: wpUser.id,
-                groups_enrolled: groupIds
+                groups_enrolled: groupIds,
+                welcome_email: welcomeEmail,
             }),
             { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
         )

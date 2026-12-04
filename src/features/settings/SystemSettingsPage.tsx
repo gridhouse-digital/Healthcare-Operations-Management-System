@@ -15,6 +15,7 @@ import {
   OFFER_MERGE_FIELDS,
   getOfferLetterSettings,
 } from "@/features/offers/renderOfferLetter";
+import { EmailSettingsSection } from "./components/EmailSettingsSection";
 
 const inputCls = "saas-input";
 const textareaCls = "saas-input min-h-32 py-2";
@@ -338,6 +339,8 @@ export function SystemSettingsPage() {
           </div>
         </div>
       </div>
+
+      <EmailSettingsSection />
 
       {/* Job Roles */}
       <div className={sectionCls}>

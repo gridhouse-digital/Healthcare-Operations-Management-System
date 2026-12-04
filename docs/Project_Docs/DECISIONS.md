@@ -7,6 +7,33 @@
 > Format: ## [DATE] Title | What | Why | Alternatives considered
 
 ---
+## 2026-12-04 | Per-tenant email branding and the shared email provider
+
+**What:** Every email the platform sends now goes through `_shared/email` (provider boundary + branding + templates). Mail is sent From the tenant's display name (`tenants.name`) on the platform's one verified address (`EMAIL_FROM_ADDRESS`), with an optional per-tenant Reply-To (`tenant_settings.email_reply_to`, new nullable column). When the tenant is unknown or ambiguous, a neutral fallback (`EMAIL_FALLBACK_NAME`, default `HOMS`) is used, so no email can carry another agency's name.
+
+- **Auth emails** (invite, recovery, signup, magic link, email change, reauthentication) go through a new Supabase Auth **Send Email Hook**, Edge Function `send-email-hook`. Once enabled, Auth stops using SMTP for every email type, so the hook handles all of them. Links keep the existing `<SUPABASE_URL>/auth/v1/verify?token=…&type=…&redirect_to=…` flow, so `/update-password` and the `on_invited_user_confirmed` trigger are unchanged.
+- **Tenant for an Auth email** comes only from `tenant_users` by `user.id` (service role). Exactly one active tenant (else exactly one pending) → that tenant's branding; zero, deactivated-only or several → neutral. Payload `user_metadata`/`app_metadata` are never read for the tenant. A failed lookup falls back to neutral rather than failing the email.
+- **Invites:** `invite-tenant-user` now calls `auth.admin.generateLink({ type: 'invite' })` (sends nothing), inserts the pending `tenant_users` row, then sends the branded invite itself. A refused send returns `EMAIL_SEND_FAILED` (502) or `EMAIL_NOT_CONFIGURED` (503) and keeps the pending row, so inviting again takes the existing resend path.
+- **App emails:** `sendOffer`, `sendRequirementRequest` and `onboard-employee` move from per-tenant Brevo keys to the provider boundary (approved by the owner on 2026-12-04, which lifts the 2026-06-21 Phase 3 block for the provider part only). Hard-coded agency name and address are gone. `sendOffer` now sends a short notice with the secure offer link, per the 2026-06-21 content rule, instead of the full letter template, whose unset fields would have been sent as placeholder text; it reports `email.sent` explicitly and never changes offer status. `onboard-employee` reports `welcome_email: sent|failed`. Provisioning is not failed by a refused welcome email.
+- **Provider:** only `resend` is implemented (`RESEND_API_KEY`). `EMAIL_PROVIDER` selects it; `ses` and `brevo` are reserved ids that refuse sends until implemented. Success requires an accepted message id. Every send with a known tenant writes `integration_log` (`source = 'email'`, `processed` / `failed`, payload holds kind, provider, message id or error code; no message body).
+
+**Exception to "tenant_guard() first":** Auth calls `send-email-hook` with no user JWT, so `tenant_guard()` cannot run. The first step is verifying the Standard Webhooks signature with `SEND_EMAIL_HOOK_SECRET`; an unsigned, mis-signed or tampered request is rejected (401) before any database access. The function is deployed with `verify_jwt = false` (`config.toml`). This is the only function with this exception.
+
+**Why:** More agencies are being onboarded. One project-wide SMTP sender and a dashboard template written for one agency would put that agency's name on every other agency's mail. A single verified sending domain avoids per-tenant DNS work and silent deliverability failures; per-tenant sending domains remain a later, optional upgrade.
+
+**Alternatives considered:** Per-tenant sending domains now — deferred (DNS verification per agency). Display name "<tenant> via HOMS" — rejected by the owner in favour of the tenant name alone. Resolve the tenant in the hook from `user_metadata` — rejected, the user can edit it. Keep `inviteUserByEmail` and look the tenant up in the hook — impossible, the pending row did not exist yet when Auth sent the email.
+
+**Not changed:** `request-access` (platform mail) still uses `PLATFORM_BREVO_API_KEY`. `tenant_settings.brevo_api_key_encrypted` is no longer read by any function but is kept; dropping it is a separate change. SES is still required before any email carries PHI.
+
+**Rollback:**
+- Auth emails: disable the Send Email Hook in the dashboard (Auth → Hooks). Auth returns to SMTP immediately.
+- Functions: redeploy the previous `invite-tenant-user`, `sendOffer`, `sendRequirementRequest`, `onboard-employee` from `main` before this change.
+- Schema:
+```sql
+alter table public.tenant_settings drop constraint if exists tenant_settings_email_reply_to_format;
+alter table public.tenant_settings drop column if exists email_reply_to;
+```
+
 ## 2026-06-21 | Transactional email provider strategy: abstraction first, Resend short term, SES regulated default
 
 **What:** Phase 3 offer delivery must not be implemented as a Brevo-only path. The next delivery PR must introduce an internal transactional email provider boundary before wiring `OfferList` to real delivery. The provider boundary should support `resend`, `ses`, and legacy `brevo` as provider ids, with no false success: the caller may mark an offer `Sent` only after the selected provider returns an accepted message id/status.

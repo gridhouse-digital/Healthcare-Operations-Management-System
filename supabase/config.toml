@@ -14,6 +14,11 @@ project_id = "prolific-hr-app"
 [functions.onboard-employee]
 verify_jwt = false
 
+# Called by Supabase Auth (no user JWT). Verifies its Standard Webhooks
+# signature first instead. See DECISIONS 2026-12-04.
+[functions.send-email-hook]
+verify_jwt = false
+
 [api]
 enabled = true
 # Port to use for the API URL.

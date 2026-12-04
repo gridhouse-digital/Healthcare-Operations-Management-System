@@ -18,18 +18,20 @@ interface WelcomeEmailProps {
     loginUrl: string;
     username: string;
     logoUrl?: string;
+    companyName?: string;
 }
 
 export const WelcomeEmail = ({
     applicantName = "Applicant",
-    loginUrl = "https://training.prolific-hr.com/login",
+    loginUrl = "https://example.com/login",
     username = "applicant.user",
-    logoUrl = "https://placehold.co/150x50/png?text=Prolific+Homecare",
+    logoUrl,
+    companyName = "Your Organization",
 }: WelcomeEmailProps) => {
     return (
         <Html>
             <Head />
-            <Preview>Welcome to Prolific Homecare!</Preview>
+            <Preview>Welcome to {companyName}!</Preview>
             <Tailwind>
                 <Body className="bg-white my-auto mx-auto font-sans">
                     <Container className="border border-solid border-[#eaeaea] rounded my-[40px] mx-auto p-[20px] max-w-[465px]">
@@ -39,7 +41,7 @@ export const WelcomeEmail = ({
                                     src={logoUrl}
                                     width="150"
                                     height="50"
-                                    alt="Prolific Homecare"
+                                    alt={companyName}
                                     className="mx-auto object-contain"
                                 />
                             </Section>
@@ -52,7 +54,7 @@ export const WelcomeEmail = ({
                                 Hello {applicantName},
                             </Text>
                             <Text className="text-black text-[14px] leading-[24px]">
-                                We are thrilled to have you join Prolific Homecare. Your onboarding is complete, and you can now access our training portal.
+                                We are thrilled to have you join {companyName}. Your onboarding is complete, and you can now access our training portal.
                             </Text>
                             <Section className="bg-gray-100 p-4 rounded-md my-4">
                                 <Text className="text-black text-[14px] m-0 font-semibold">

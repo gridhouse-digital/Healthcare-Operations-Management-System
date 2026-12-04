@@ -11,6 +11,7 @@ import type {
 const QK = {
   settings: ["tenant-settings"] as const,
   offerLetterSettings: ["tenant-settings", "offer-letter"] as const,
+  emailSettings: ["tenant-settings", "email"] as const,
 };
 const BASE_SETTINGS_SELECT =
   "tenant_id, wp_site_url, logo_light, bamboohr_subdomain, bamboohr_key_configured, jazzhr_key_configured, wp_key_configured, jotform_key_configured, jotform_form_id_application, active_connectors, ld_group_mappings, profile_source";
@@ -155,6 +156,51 @@ export function useSaveOfferLetterSettings() {
   return useMutation({
     mutationFn: saveOfferLetterSettings,
     onSuccess: () => { void qc.invalidateQueries({ queryKey: QK.offerLetterSettings }); },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Email settings (reply-to for emails sent on the tenant's behalf)
+// ---------------------------------------------------------------------------
+
+export interface EmailSettingsQueryResult {
+  email_reply_to: string | null;
+  migrationRequired: boolean;
+}
+
+async function fetchEmailSettings(): Promise<EmailSettingsQueryResult> {
+  try {
+    const data = await loadSettings("email_reply_to");
+    return { email_reply_to: (data.email_reply_to as string | null) ?? null, migrationRequired: false };
+  } catch (error) {
+    const text = error && typeof error === "object" ? JSON.stringify(error) : "";
+    if (text.includes("email_reply_to")) return { email_reply_to: null, migrationRequired: true };
+    throw error;
+  }
+}
+
+export function useEmailSettings() {
+  return useQuery({ queryKey: QK.emailSettings, queryFn: fetchEmailSettings });
+}
+
+async function saveEmailSettings(payload: { email_reply_to: string }): Promise<void> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const tenantId = sessionClaims(session).tenant_id;
+  if (!tenantId) throw new Error("Missing tenant context");
+
+  const { error } = await supabase
+    .from("tenant_settings")
+    .update({ email_reply_to: payload.email_reply_to.trim().toLowerCase() || null })
+    .eq("tenant_id", tenantId);
+
+  if (error) throw error;
+}
+
+export function useSaveEmailSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: saveEmailSettings,
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: QK.emailSettings }); },
   });
 }
 
