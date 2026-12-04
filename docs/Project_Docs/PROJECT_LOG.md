@@ -20,7 +20,7 @@ PR #34 is live. Checked read-only first, then fixed the Auth settings that stopp
 
 ### Production settings changed (each with the owner's go)
 - Auth Site URL was `http://localhost:3000` and only the deployed origin was allowed as a redirect, so invite and recovery links landed on a local address. Site URL is now the deployed app, and `http://localhost:5173/**` is allowed for local work.
-- `ALLOWED_ORIGIN_1`, which `invite-tenant-user` builds the link from, held a value matching no current origin, so every invite link fell back to the Site URL. It now holds the deployed app's origin. Its old value is unrecoverable (SHA-256 `66ea1002…`). If a caller from an older origin loses CORS access, add that origin as `ALLOWED_ORIGIN_4`.
+- `ALLOWED_ORIGIN_1`, which `invite-tenant-user` builds the link from, held a value matching no current origin, so every invite link fell back to the Site URL. It now holds the deployed app's origin. Its old value is unrecoverable (SHA-256 `66ea1002…`). If a caller from an older origin loses CORS access, put that origin in `ALLOWED_ORIGIN_3`, which now duplicates `ALLOWED_ORIGIN_1`. `_shared/cors.ts` reads only slots 1 to 3, so a fourth variable would be ignored.
 - The invite email template called an undefined `dateNow`, so the template failed to render. The footer year is now static.
 - Auth SMTP was rejected by the provider (`535 Authentication failed`), which broke every Auth email, recovery included. Auth now sends through Resend SMTP from a verified platform domain. The owner entered the key.
 
