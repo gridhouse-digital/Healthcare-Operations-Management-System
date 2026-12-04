@@ -79,7 +79,7 @@ bamboohr_api_key_encrypted   TEXT       -- pgp_sym_encrypt. NEVER select to fron
 jazzhr_key_configured        BOOLEAN GENERATED ALWAYS AS (...) STORED
 jazzhr_api_key_encrypted     TEXT       -- pgp_sym_encrypt. NEVER select to frontend.
 wp_key_configured            BOOLEAN GENERATED ALWAYS AS (...) STORED
-brevo_api_key_encrypted      TEXT       -- legacy/current Brevo email key; pgp_sym_encrypt. NEVER select to frontend.
+brevo_api_key_encrypted      TEXT       -- legacy Brevo key, read by no function since 2026-12-04; pgp_sym_encrypt. NEVER select to frontend.
 jotform_key_configured       BOOLEAN GENERATED ALWAYS AS (...) STORED
 active_connectors            TEXT[]     -- e.g. ARRAY['bamboohr']
 ld_group_mappings            JSONB      -- [{job_title, group_id, is_onboarding}]
@@ -95,6 +95,7 @@ offer_company_name           TEXT       -- tenant company name for offer letters
 offer_signatory_name         TEXT       -- signatory name for offer letters
 offer_signatory_title        TEXT       -- signatory title for offer letters
 offer_letter_template        TEXT       -- body template with offer merge fields
+email_reply_to               TEXT       -- optional Reply-To for tenant emails; CHECK email format; null = none
 created_at                   TIMESTAMPTZ
 updated_at                   TIMESTAMPTZ
 ```
@@ -204,7 +205,7 @@ UNIQUE (tenant_id, user_id)
 ```
 id               UUID PK
 tenant_id        UUID NOT NULL FK tenants(id)
-source           TEXT NOT NULL     -- 'bamboohr' | 'jazzhr' | 'learndash' | 'jotform'
+source           TEXT NOT NULL     -- 'bamboohr' | 'jazzhr' | 'learndash' | 'jotform' | 'email' (send outcomes, payload: kind/provider/message_id or error_code)
 idempotency_key  TEXT NOT NULL     -- email for hire events; run_id for sync runs
 status           TEXT NOT NULL     -- 'hire_detected' | 'processed' | 'failed' | 'skipped'
 payload          JSONB

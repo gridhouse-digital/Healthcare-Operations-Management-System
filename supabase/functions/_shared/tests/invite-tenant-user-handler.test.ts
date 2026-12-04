@@ -24,17 +24,26 @@ const invite = { email: "New.Person@Example.com", role: "hr_admin" };
 
 function deps(over: Partial<InviteTenantUserDeps<InviteCaller>> = {}, memberships: Membership[] = []) {
   const sent: Array<{ email: string; redirectTo: string | undefined }> = [];
+  const emailed: Array<{ tenantId: string; email: string; actionLink: string }> = [];
   const created: Array<Record<string, unknown>> = [];
   const audited: Array<Record<string, unknown>> = [];
+  const order: string[] = [];
   const stub: InviteTenantUserDeps<InviteCaller> = {
     guard: () => admin,
     findMemberships: () => Promise.resolve(memberships),
-    sendInvite: (email, redirectTo) => {
+    generateInvite: (email, redirectTo) => {
       sent.push({ email, redirectTo });
-      return Promise.resolve("invited-1");
+      order.push("generate");
+      return Promise.resolve({ userId: "invited-1", actionLink: "https://auth.example.com/verify?token=t" });
+    },
+    sendInviteEmail: (input) => {
+      emailed.push(input);
+      order.push("email");
+      return Promise.resolve({ ok: true });
     },
     createPendingMembership: (input) => {
       created.push(input);
+      order.push("row");
       return Promise.resolve("row-1");
     },
     audit: (input) => {
@@ -44,7 +53,7 @@ function deps(over: Partial<InviteTenantUserDeps<InviteCaller>> = {}, membership
     appOrigin: () => "https://app.example.com",
     ...over,
   };
-  return { stub, sent, created, audited };
+  return { stub, sent, emailed, created, audited, order };
 }
 
 const errorCode = async (res: Response) => (await res.json()).error.code;
@@ -144,7 +153,7 @@ for (
 }
 
 Deno.test("an email with an existing account and no membership is refused", async () => {
-  const { stub, created } = deps({ sendInvite: () => Promise.resolve(null) });
+  const { stub, created } = deps({ generateInvite: () => Promise.resolve(null) });
   const res = await handleInviteTenantUser(request(invite), stub);
   assertEquals(res.status, 409);
   assertEquals(await errorCode(res), "EMAIL_UNAVAILABLE");
@@ -197,4 +206,54 @@ Deno.test("a failed row insert returns an opaque 500", async () => {
   const res = await handleInviteTenantUser(request(invite), stub);
   assertEquals(res.status, 500);
   assertEquals(await errorCode(res), "INTERNAL_ERROR");
+});
+
+Deno.test("the pending row exists before the invite email is sent", async () => {
+  const { stub, order } = deps();
+  await handleInviteTenantUser(request(invite), stub);
+  assertEquals(order, ["generate", "row", "email"]);
+});
+
+Deno.test("the invite email is branded for the caller's tenant and carries the generated link", async () => {
+  const { stub, emailed } = deps();
+  await handleInviteTenantUser(request({ ...invite, tenant_id: OTHER }), stub);
+  assertEquals(emailed, [{
+    tenantId: OWN,
+    email: "new.person@example.com",
+    actionLink: "https://auth.example.com/verify?token=t",
+  }]);
+});
+
+Deno.test("a failed send reports EMAIL_SEND_FAILED and keeps the pending row for a resend", async () => {
+  const { stub, created } = deps({
+    sendInviteEmail: () =>
+      Promise.resolve({ ok: false, code: "EMAIL_SEND_FAILED", status: 502, message: "The email could not be sent" }),
+  });
+  const res = await handleInviteTenantUser(request(invite), stub);
+  assertEquals(res.status, 502);
+  assertEquals(await errorCode(res), "EMAIL_SEND_FAILED");
+  assertEquals(created.length, 1);
+});
+
+Deno.test("missing email configuration is reported, not hidden", async () => {
+  const { stub } = deps({
+    sendInviteEmail: () =>
+      Promise.resolve({ ok: false, code: "EMAIL_NOT_CONFIGURED", status: 503, message: "Email sending is not configured" }),
+  });
+  const res = await handleInviteTenantUser(request(invite), stub);
+  assertEquals(res.status, 503);
+  assertEquals(await errorCode(res), "EMAIL_NOT_CONFIGURED");
+});
+
+Deno.test("a resend emails again without a new row", async () => {
+  const { stub, emailed, created } = deps({}, [{ tenant_id: OWN, status: "pending" }]);
+  await handleInviteTenantUser(request(invite), stub);
+  assertEquals(emailed.length, 1);
+  assertEquals(created, []);
+});
+
+Deno.test("refused invites send no email", async () => {
+  const { stub, emailed } = deps({}, [{ tenant_id: OTHER, status: "active" }]);
+  await handleInviteTenantUser(request(invite), stub);
+  assertEquals(emailed, []);
 });

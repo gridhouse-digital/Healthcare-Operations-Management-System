@@ -18,13 +18,15 @@ interface RequirementRequestEmailProps {
     missingItems: string[];
     uploadUrl: string;
     logoUrl?: string;
+    companyName?: string;
 }
 
 export const RequirementRequestEmail = ({
     applicantName = "Applicant",
     missingItems = ["I-9 Form", "Vaccination Record"],
-    uploadUrl = "https://prolific-hr.com/upload",
-    logoUrl = "https://placehold.co/150x50/png?text=Prolific+Homecare",
+    uploadUrl = "https://example.com/upload",
+    logoUrl,
+    companyName = "Your Organization",
 }: RequirementRequestEmailProps) => {
     return (
         <Html>
@@ -39,7 +41,7 @@ export const RequirementRequestEmail = ({
                                     src={logoUrl}
                                     width="150"
                                     height="50"
-                                    alt="Prolific Homecare"
+                                    alt={companyName}
                                     className="mx-auto object-contain"
                                 />
                             </Section>

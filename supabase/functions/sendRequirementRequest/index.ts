@@ -1,9 +1,9 @@
 /**
- * sendRequirementRequest — Multi-tenant email sender
+ * sendRequirementRequest — asks an applicant to submit a missing form.
  *
- * Sends requirement request emails via Brevo API.
- * Reads Brevo API key + logo from tenant_settings.
- * Uses tenantGuard for auth.
+ * Sent through the shared email provider boundary, From the tenant's name on
+ * the platform address (DECISIONS 2026-12-04). Every outcome is recorded in
+ * integration_log; a send the provider did not accept is returned as an error.
  */
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -13,22 +13,12 @@ import { handleCors, withCors } from "../_shared/cors.ts";
 import { render } from "npm:@react-email/render@0.0.7";
 import * as React from "npm:react@18.3.1";
 import { RequirementRequestEmail } from "../_shared/emails/RequirementRequestEmail.tsx";
+import { isValidEmail, loadTenantBranding } from "../_shared/email/branding.ts";
+import { sendBranded, senderFromEnv, sendFailure } from "../_shared/email/send.ts";
+import { htmlToText } from "../_shared/email/text.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const PGCRYPTO_KEY = Deno.env.get("PGCRYPTO_ENCRYPTION_KEY") ?? "";
-
-async function decryptKey(
-  admin: ReturnType<typeof createClient>,
-  encrypted: string,
-): Promise<string> {
-  const { data, error } = await admin.rpc("pgp_sym_decrypt_text", {
-    ciphertext: encrypted,
-    passphrase: PGCRYPTO_KEY,
-  });
-  if (error) throw new Error(`Decrypt failed: ${error.message}`);
-  return data as string;
-}
 
 Deno.serve(async (req: Request) => {
   const preflight = handleCors(req);
@@ -45,71 +35,44 @@ Deno.serve(async (req: Request) => {
         req,
       );
     }
+    const to = String(email).trim().toLowerCase();
+    if (!isValidEmail(to)) {
+      return withCors(errorResponse("INVALID_EMAIL", "Email address is not valid", 400), req);
+    }
 
-    // Admin client to decrypt keys
     const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
       auth: { persistSession: false },
     });
 
-    // Fetch Brevo key + logo from tenant_settings
-    const { data: settings, error: settingsError } = await admin
-      .from("tenant_settings")
-      .select("brevo_api_key_encrypted, logo_light")
-      .eq("tenant_id", ctx.tenantId)
-      .single();
-
-    if (settingsError || !settings) {
-      return withCors(
-        errorResponse("CONFIG_ERROR", "Tenant settings not found", 404),
-        req,
-      );
-    }
-
-    if (!settings.brevo_api_key_encrypted) {
-      return withCors(
-        errorResponse("CONFIG_ERROR", "Brevo API Key not configured", 400),
-        req,
-      );
-    }
-
-    const BREVO_API_KEY = await decryptKey(admin, settings.brevo_api_key_encrypted);
-    const logoUrl = settings.logo_light;
-
-    console.log(`Sending ${formName} request to ${email}...`);
-
-    const emailResponse = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: {
-        accept: "application/json",
-        "api-key": BREVO_API_KEY,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        sender: {
-          name: "Prolific Homecare HR",
-          email: "admin@prolifichcs.com",
-        },
-        to: [{ email: email, name: name || email }],
-        subject: `Action Required: Please submit your ${formName}`,
-        htmlContent: await render(
-          React.createElement(RequirementRequestEmail, {
-            applicantName: name || "Applicant",
-            missingItems: [formName],
-            uploadUrl: formUrl,
-            logoUrl: logoUrl || undefined,
-          }),
-        ),
+    const branding = await loadTenantBranding(admin, ctx.tenantId, Deno.env.get("EMAIL_FALLBACK_NAME"));
+    const html = await render(
+      React.createElement(RequirementRequestEmail, {
+        applicantName: name || "Applicant",
+        missingItems: [formName],
+        uploadUrl: formUrl,
+        logoUrl: branding.logoUrl,
+        companyName: branding.name,
       }),
+    );
+
+    const result = await sendBranded(senderFromEnv(admin), {
+      branding,
+      kind: "requirement_request",
+      to,
+      email: {
+        subject: `Action Required: Please submit your ${formName}`,
+        html,
+        text: htmlToText(html),
+      },
     });
 
-    if (!emailResponse.ok) {
-      const errorText = await emailResponse.text();
-      console.error("Brevo API Error:", errorText);
-      throw new Error(`Failed to send email: ${errorText}`);
+    if (!result.ok) {
+      const failure = sendFailure(result);
+      return withCors(errorResponse(failure.code, failure.message, failure.status), req);
     }
 
     return withCors(
-      new Response(JSON.stringify({ success: true }), {
+      new Response(JSON.stringify({ success: true, messageId: result.messageId }), {
         headers: { "Content-Type": "application/json" },
       }),
       req,

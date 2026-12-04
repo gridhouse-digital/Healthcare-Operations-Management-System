@@ -3,6 +3,37 @@
 > Living document. Updated every session. Most recent entry at top.
 
 ---
+## 2026-12-04 - Per-tenant email branding (branch feat/tenant-email-branding, not deployed)
+
+Emails carried one agency's name for every tenant. All platform email now goes through one shared path that sends in the tenant's name, or a neutral name when the tenant is unknown. Design: `docs/plans/2026-12-04-tenant-email-branding-design.md`. Decision: DECISIONS 2026-12-04.
+
+### Changed
+- New `_shared/email/`: provider boundary (Resend), branding (tenant name, https logo, reply-to, neutral fallback), plain HTML + text templates, `integration_log` writer (`source = 'email'`).
+- New Edge Function `send-email-hook` (Supabase Auth Send Email Hook). Verifies the Standard Webhooks signature first; tenant from `tenant_users` by user id only. `verify_jwt = false` in `config.toml`.
+- `invite-tenant-user`: `generateLink` → pending row → branded send. A failed send returns `EMAIL_SEND_FAILED` / `EMAIL_NOT_CONFIGURED` and keeps the pending row. The Users list refreshes after a failed invite too.
+- `sendOffer`, `sendRequirementRequest`, `onboard-employee`: moved off Brevo onto the provider; hard-coded agency name and address removed; outcomes logged; no silent skip. `sendOffer` sends a short notice with the secure link. `onboard-employee` welcome link now points at the WordPress site root instead of `/wp-json/wp-login.php`.
+- Migration `20261204000001_tenant_email_reply_to.sql`: nullable `tenant_settings.email_reply_to` with a format check. Settings → System has a new Email card.
+- CI: new guard "No hardcoded tenant identity in email paths"; the offer guard now covers all of `_shared/emails`.
+
+### Verified
+- `deno test _shared/tests/`: 276 passed (new: `email.test.ts`, `send-email-hook-handler.test.ts`, invite handler cases). Hook tests sign real Standard Webhooks payloads; unsigned, wrong-secret and tampered requests are rejected before any lookup.
+- `tsc -p tsconfig.app.json` and `eslint src/features/settings` clean. `deno check` on the changed functions shows only the existing JSX typing errors in the React email templates.
+
+### Not verified
+- RLS suite (`deno task test:rls`) not run locally: the local stack was stopped and is shared with another checkout. CI runs it.
+- Settings Email card not checked in a browser.
+- Nothing on production: no migration, no deploy, no secret, hook not enabled, no real email sent.
+
+### Owner steps (in order)
+1. Set Edge Function secrets: `RESEND_API_KEY`, `EMAIL_FROM_ADDRESS`, optional `EMAIL_FALLBACK_NAME`.
+2. Apply `20261204000001_tenant_email_reply_to.sql`.
+3. Deploy `send-email-hook`, `invite-tenant-user`, `sendOffer`, `sendRequirementRequest`, `onboard-employee`.
+4. Dashboard → Auth → Hooks → Send Email → HTTPS, URL of `send-email-hook`. Copy the generated secret into `SEND_EMAIL_HOOK_SECRET`, then enable.
+5. Send one password reset and one invite; check From, links, and the `integration_log` rows.
+6. Rename the dashboard SMTP sender to a neutral name (it is the fallback if the hook is disabled).
+
+---
+
 ## 2026-11-06 - Invite activation (branch fix/invite-activation, not deployed)
 
 Invited users could never get access: `invite-tenant-user` created a `pending` row and nothing moved it to `active`, while the token hook reads only active rows. Now a trigger on `auth.users` activates the row when Supabase Auth verifies the emailed link.

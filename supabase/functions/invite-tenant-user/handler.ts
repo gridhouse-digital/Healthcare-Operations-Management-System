@@ -6,6 +6,10 @@ import { handleCors, withCors } from "../_shared/cors.ts";
 // This only creates a pending membership. The row becomes active when Supabase
 // Auth confirms the invite (trigger on_invited_user_confirmed), so there is no
 // activation request for a browser to send.
+//
+// Order (DECISIONS 2026-12-04): generate the invite link (Auth sends nothing),
+// insert the pending row, then send the email branded for the caller's tenant.
+// A failed send keeps the pending row, so inviting again takes the resend path.
 
 export interface InviteCaller {
   role: string;
@@ -20,11 +24,20 @@ export interface Membership {
   status: string;
 }
 
+export interface GeneratedInvite {
+  userId: string;
+  actionLink: string;
+}
+
+export type InviteEmailResult = { ok: true } | { ok: false; code: string; status: number; message: string };
+
 export interface InviteTenantUserDeps<Caller extends InviteCaller> {
   guard: (req: Request) => Caller;
   findMemberships: (email: string) => Promise<Membership[]>;
-  /** Returns the invited user's id, or null if the email already has an account. */
-  sendInvite: (email: string, redirectTo: string | undefined) => Promise<string | null>;
+  /** Creates the user/token without sending. Null if the email already has a confirmed account. */
+  generateInvite: (email: string, redirectTo: string | undefined) => Promise<GeneratedInvite | null>;
+  /** Sends the invite branded for tenantId; logs the outcome itself. */
+  sendInviteEmail: (input: { tenantId: string; email: string; actionLink: string }) => Promise<InviteEmailResult>;
   createPendingMembership: (input: {
     tenantId: string;
     userId: string;
@@ -99,27 +112,30 @@ export async function handleInviteTenantUser<Caller extends InviteCaller>(
     if (decision === "unavailable") return fail("EMAIL_UNAVAILABLE", "This email cannot be invited", 409);
 
     const origin = deps.appOrigin();
-    const userId = await deps.sendInvite(email, origin ? `${origin}/update-password` : undefined);
-    if (!userId) return fail("EMAIL_UNAVAILABLE", "This email cannot be invited", 409);
+    const invite = await deps.generateInvite(email, origin ? `${origin}/update-password` : undefined);
+    if (!invite) return fail("EMAIL_UNAVAILABLE", "This email cannot be invited", 409);
 
-    if (decision === "resend") return ok({ resent: true });
+    if (decision === "invite") {
+      const recordId = await deps.createPendingMembership({
+        tenantId: ctx.tenantId,
+        userId: invite.userId,
+        role: role as InviteRole,
+        invitedBy: ctx.userId,
+      });
 
-    const recordId = await deps.createPendingMembership({
-      tenantId: ctx.tenantId,
-      userId,
-      role: role as InviteRole,
-      invitedBy: ctx.userId,
-    });
+      await deps.audit({
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "user.invited",
+        recordId,
+        after: { email, role, status: "pending" },
+      });
+    }
 
-    await deps.audit({
-      tenantId: ctx.tenantId,
-      actorId: ctx.userId,
-      action: "user.invited",
-      recordId,
-      after: { email, role, status: "pending" },
-    });
+    const sent = await deps.sendInviteEmail({ tenantId: ctx.tenantId, email, actionLink: invite.actionLink });
+    if (!sent.ok) return fail(sent.code, sent.message, sent.status);
 
-    return ok({ resent: false });
+    return ok({ resent: decision === "resend" });
   } catch (err) {
     return withCors(handleError(err), req);
   }

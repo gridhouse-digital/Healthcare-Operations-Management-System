@@ -74,7 +74,8 @@ export function useInviteUser() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: inviteUser,
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: QK.users }); },
+    // Settled, not success: a failed email still leaves a pending row to show.
+    onSettled: () => { void qc.invalidateQueries({ queryKey: QK.users }); },
   });
 }
 

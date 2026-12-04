@@ -87,7 +87,7 @@ jobs:
             src/components/ai/OfferLetterDraftPanel.tsx \
             src/lib/ai/prompts.ts \
             supabase/functions/sendOffer \
-            supabase/functions/_shared/emails/OfferEmail.tsx \
+            supabase/functions/_shared/emails \
             || true)"
           if [ -n "$HITS" ]; then
             echo "$HITS"
@@ -95,6 +95,25 @@ jobs:
             exit 1
           fi
           echo "OK — no hardcoded tenant identity in offer-related paths."
+
+      - name: No hardcoded tenant identity in email paths
+        shell: bash
+        run: |
+          HITS="$(grep -rEin 'prolific|prolifichcs' \
+            supabase/functions/_shared/email \
+            supabase/functions/_shared/emails \
+            supabase/functions/send-email-hook \
+            supabase/functions/invite-tenant-user \
+            supabase/functions/sendRequirementRequest \
+            supabase/functions/onboard-employee \
+            supabase/functions/sendOffer \
+            || true)"
+          if [ -n "$HITS" ]; then
+            echo "$HITS"
+            echo "::error::Found a hardcoded agency name in an email path. Use tenant branding (_shared/email/branding.ts)."
+            exit 1
+          fi
+          echo "OK — no hardcoded agency name in email paths."
 
   # ---------------------------------------------------------------------------
   # Tenant-isolation gate — clean full migration apply + RLS suite.

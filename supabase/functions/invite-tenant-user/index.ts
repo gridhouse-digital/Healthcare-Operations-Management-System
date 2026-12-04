@@ -1,6 +1,9 @@
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { tenantGuard } from "../_shared/tenant-guard.ts";
 import { logAudit } from "../_shared/audit-logger.ts";
+import { renderAuthEmail } from "../_shared/email/auth-templates.ts";
+import { loadTenantBranding } from "../_shared/email/branding.ts";
+import { sendBranded, senderFromEnv, sendFailure } from "../_shared/email/send.ts";
 import { handleInviteTenantUser, type Membership } from "./handler.ts";
 
 Deno.serve((req: Request) => {
@@ -20,14 +23,36 @@ Deno.serve((req: Request) => {
       if (error) throw new Error("Membership lookup failed");
       return (data ?? []) as Membership[];
     },
-    sendInvite: async (email, redirectTo) => {
-      // No `data` option: it writes user_metadata, which the user can edit and
-      // nothing reads. Tenant and role live on the tenant_users row alone.
-      const { data, error } = await admin().auth.admin.inviteUserByEmail(email, { redirectTo });
+    generateInvite: async (email, redirectTo) => {
+      // generateLink sends nothing, so the email below is the only one. No `data`
+      // option: it writes user_metadata, which the user can edit and nothing reads.
+      const { data, error } = await admin().auth.admin.generateLink({
+        type: "invite",
+        email,
+        options: { redirectTo },
+      });
       if (error?.code === "email_exists") return null;
       if (error) throw error;
-      if (!data.user?.id) throw new Error("Invite did not return a user ID");
-      return data.user.id;
+      const userId = data.user?.id;
+      const actionLink = data.properties?.action_link;
+      if (!userId || !actionLink) throw new Error("Invite link was not generated");
+      return { userId, actionLink };
+    },
+    sendInviteEmail: async ({ tenantId, email, actionLink }) => {
+      const branding = await loadTenantBranding(admin(), tenantId, Deno.env.get("EMAIL_FALLBACK_NAME"));
+      const result = await sendBranded(senderFromEnv(admin()), {
+        branding,
+        kind: "auth_invite",
+        to: email,
+        email: renderAuthEmail({ kind: "invite", branding, link: actionLink }),
+      });
+      if (result.ok) return { ok: true };
+      const failure = sendFailure(result);
+      return {
+        ok: false,
+        ...failure,
+        message: `${failure.message}. The invite is saved as pending; invite again to resend.`,
+      };
     },
     createPendingMembership: async ({ tenantId, userId, role, invitedBy }) => {
       const { data, error } = await admin()
