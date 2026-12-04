@@ -668,17 +668,18 @@ Source: `docs/bmad/working-notes/2026-06-13-onboarding-gate-per-department-revis
 - [x] Tests: `deno test _shared/tests/` 131/0; RLS suite updated with `v_onboarding_gate` cross-tenant coverage + two-department contract (live assertions skipped locally because env vars absent); `npm run build` clean; targeted touched-file ESLint 0 errors. Full `npm run lint` remains blocked by pre-existing repo lint debt (86 problems).
 - [ ] Deploy from `main` after sign-off only: migration -> `convert-applicant`, `process-hire`, `onboard-employee`, `save-ld-mappings`; owner flags groups 54 and 1428; run backfill identify first, then `--apply` only after approval.
 
-## Invite activation [IMPLEMENTED — PR open, not deployed]
+## Invite activation [DONE — live on production, verified 2026-12-04]
 
 - [x] Invited user reaches `active` when Auth verifies the emailed link, audited, with no client-supplied tenant
 - [x] Browser write access to `tenant_users` removed
 - [x] `invite-tenant-user` moved to a tested handler; tenant and role no longer sent as user metadata; link goes to `/update-password`
 - [x] Dead `invite-user` function removed
 - [x] Handler tests, and integration tests on real Auth and Postgres in the RLS job
-- [ ] Commit `20261106000001`, then apply `20261106000002` on production (owner)
-- [ ] Deploy `invite-tenant-user` (owner)
-- [ ] Confirm the Redirect URL, then send one real invite and accept it (owner)
+- [x] Commit `20261106000001`, then apply `20261106000002` on production (owner)
+- [x] Deploy `invite-tenant-user` (owner)
+- [x] Confirm the Redirect URL, then send one real invite and accept it (owner) — Auth URL settings, invite template and SMTP fixed first, see PROJECT_LOG 2026-12-04
 - [ ] Owner decision: turn off public signups, which nothing in the app uses
+- [ ] Per-tenant sender name and branding for Auth and app emails (separate task; today every Auth email uses one platform sender)
 
 ## UI — Hallmark Dusk redesign [IMPLEMENTED — uncommitted on hallmark-redesign]
 
