@@ -3,6 +3,39 @@
 > Living document. Updated every session. Most recent entry at top.
 
 ---
+## 2026-12-04 - Invite activation verified on production
+
+PR #34 is live. Checked read-only first, then fixed the Auth settings that stopped any invite email from arriving, and ran one real invite end to end.
+
+### State checked (read-only)
+- Migrations `20261106000001` and `20261106000002` applied. Trigger `on_invited_user_confirmed` enabled. `activate_invited_tenant_users()` and `tenant_memberships_for_email(text)` executable by `service_role` only.
+- `anon` and `authenticated` hold SELECT only on `tenant_users`.
+- `invite-tenant-user` v13 deployed and matches the merged code. `invite-user` not deployed.
+- In a rolled-back transaction as `authenticated` with a tenant admin's claims, UPDATE (role to `platform_admin`), INSERT and DELETE on `tenant_users` each failed with `42501`. Row counts unchanged.
+
+### audit_log review of `tenant_users`
+- No write that came from a browser session. Every change outside the Edge Functions has no actor, which a browser write would have.
+- Deletes are not audited, so a deleted row would leave no trace here.
+- Out-of-band changes found: two direct inserts on 2026-11-06 and one status change on 2026-11-10, all documented as done at the owner's request; and a platform admin's role restored by a service-level write on 2026-11-05, two minutes after the account demoted itself through the role-change function. That restore is undocumented and was raised with the owner.
+
+### Production settings changed (each with the owner's go)
+- Auth Site URL was `http://localhost:3000` and only the deployed origin was allowed as a redirect, so invite and recovery links landed on a local address. Site URL is now the deployed app, and `http://localhost:5173/**` is allowed for local work.
+- `ALLOWED_ORIGIN_1`, which `invite-tenant-user` builds the link from, held a value matching no current origin, so every invite link fell back to the Site URL. It now holds the deployed app's origin. Its old value is unrecoverable (SHA-256 `66ea1002…`). If a caller from an older origin loses CORS access, put that origin in `ALLOWED_ORIGIN_3`, which now duplicates `ALLOWED_ORIGIN_1`. `_shared/cors.ts` reads only slots 1 to 3, so a fourth variable would be ignored.
+- The invite email template called an undefined `dateNow`, so the template failed to render. The footer year is now static.
+- Auth SMTP was rejected by the provider (`535 Authentication failed`), which broke every Auth email, recovery included. Auth now sends through Resend SMTP from a verified platform domain. The owner entered the key.
+
+### Verified on production
+- A tenant admin invited a new address as hr_admin. When the invitee opened the emailed link, Auth verified it and in the same request the row went from `pending` to `active`. `audit_log` holds `user.invited` (actor: the admin), the trigger's UPDATE, and `user.activated` (actor: the invitee), all with the row's tenant.
+
+### Found during the test
+- Auth then redirected to `/update-password`, which returned Vercel's 404: the deployed app answers 404 for every path except `/`, because the only SPA rewrite was Netlify's `public/_redirects`, which Vercel ignores. The invitee is active but never set a password. Fixed by adding `vercel.json` (#36). Until that deploys, invite and recovery links cannot reach the password page.
+
+### Open
+- Every Auth email now carries one platform sender name and the invite template's agency branding, whatever the recipient's agency. Per-tenant branding is a separate task.
+- No tenant has an email provider key configured, so app emails sent by Edge Functions (welcome, document request, offer) are not being delivered. Covered by the same task.
+- Owner decision still open: turn off public signups.
+
+---
 ## 2026-11-06 - Invite activation (branch fix/invite-activation, not deployed)
 
 Invited users could never get access: `invite-tenant-user` created a `pending` row and nothing moved it to `active`, while the token hook reads only active rows. Now a trigger on `auth.users` activates the row when Supabase Auth verifies the emailed link.
